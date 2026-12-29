@@ -1,0 +1,127 @@
+# Spendly polyglot stack: MongoDB (3 nodes) + PostgreSQL (2) + Redis (2).
+# Ports are published on 127.0.0.1 only (not reachable from the Wi-Fi network).
+# Usage: copy .env.example to .env, then `docker compose up -d`. See infra/README.md
+name: spendly
+
+x-mongo: &mongo
+  image: mongo:7
+  restart: unless-stopped
+  # All nodes share mongo-net's network, so "127.0.0.1:2711x" is the same address
+  # from every node AND from the Express backend running on Windows.
+  network_mode: "service:mongo-net"
+  entrypoint: ["bash", "/scripts/start-node.sh"]
+  depends_on: [mongo-net]
+
+services:
+  # ---------- MongoDB replica set rs0 ----------
+  mongo-net:
+    image: redis:7-alpine
+    container_name: spendly-mongo-net
+    restart: unless-stopped
+    init: true
+    entrypoint: ["sleep", "infinity"]
+    ports:
+      - "127.0.0.1:27117:27117"
+      - "127.0.0.1:27118:27118"
+      - "127.0.0.1:27119:27119"
+
+  mongo1:
+    <<: *mongo
+    container_name: spendly-mongo1
+    environment:
+      MONGO_PORT: 27117
+      MONGO_REPLICA_KEY: ${MONGO_REPLICA_KEY:?copy .env.example to .env}
+      MONGO_INITDB_ROOT_USERNAME: mongo_admin
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ADMIN_PASSWORD}
+    volumes: ["mongo1_data:/data/db", "./infra/mongo:/scripts:ro"]
+
+  mongo2:
+    <<: *mongo
+    container_name: spendly-mongo2
+    environment: { MONGO_PORT: 27118, MONGO_REPLICA_KEY: "${MONGO_REPLICA_KEY}" }
+    volumes: ["mongo2_data:/data/db", "./infra/mongo:/scripts:ro"]
+
+  mongo3:
+    <<: *mongo
+    container_name: spendly-mongo3
+    environment: { MONGO_PORT: 27119, MONGO_REPLICA_KEY: "${MONGO_REPLICA_KEY}" }
+    volumes: ["mongo3_data:/data/db", "./infra/mongo:/scripts:ro"]
+
+  # One-shot: starts the replica set and creates spendly_app, then exits (code 0)
+  mongo-init:
+    image: mongo:7
+    container_name: spendly-mongo-init
+    network_mode: "service:mongo-net"
+    depends_on: [mongo1, mongo2, mongo3]
+    environment:
+      MONGO_ADMIN_PASSWORD: ${MONGO_ADMIN_PASSWORD}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD}
+    entrypoint: ["bash", "/scripts/init-replica.sh"]
+    volumes: ["./infra/mongo:/scripts:ro"]
+
+  # ---------- PostgreSQL primary + streaming replica ----------
+  pg-primary:
+    image: postgres:16
+    container_name: spendly-pg-primary
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pg_admin
+      POSTGRES_PASSWORD: ${PG_ADMIN_PASSWORD}
+      POSTGRES_DB: spendly_sql
+      PG_REPL_PASSWORD: ${PG_REPL_PASSWORD}
+      PG_APP_PASSWORD: ${PG_APP_PASSWORD}
+    ports: ["127.0.0.1:55432:5432"]
+    volumes:
+      - pg_primary_data:/var/lib/postgresql/data
+      - ./infra/postgres/init-primary.sh:/docker-entrypoint-initdb.d/init-primary.sh:ro
+    healthcheck:
+      # -h forces TCP: the temporary server used during init only listens on a socket
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "pg_admin", "-d", "spendly_sql"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  pg-replica:
+    image: postgres:16
+    container_name: spendly-pg-replica
+    restart: unless-stopped
+    user: postgres
+    depends_on:
+      pg-primary: { condition: service_healthy }
+    environment:
+      PGPASSWORD: ${PG_REPL_PASSWORD}
+    entrypoint: ["bash", "/scripts/start-replica.sh"]
+    ports: ["127.0.0.1:55433:5432"]
+    volumes: ["pg_replica_data:/var/lib/postgresql/data", "./infra/postgres:/scripts:ro"]
+
+  # ---------- Redis master + replica ----------
+  redis-master:
+    image: redis:7-alpine
+    container_name: spendly-redis-master
+    restart: unless-stopped
+    environment: &redis-env
+      REDIS_ADMIN_PASSWORD: ${REDIS_ADMIN_PASSWORD}
+      REDIS_REPL_PASSWORD: ${REDIS_REPL_PASSWORD}
+      REDIS_APP_PASSWORD: ${REDIS_APP_PASSWORD}
+    entrypoint: ["sh", "/scripts/start.sh", "master"]
+    ports: ["127.0.0.1:6379:6379"]
+    volumes: ["redis_master_data:/data", "./infra/redis:/scripts:ro"]
+
+  redis-replica:
+    image: redis:7-alpine
+    container_name: spendly-redis-replica
+    restart: unless-stopped
+    depends_on: [redis-master]
+    environment: *redis-env
+    entrypoint: ["sh", "/scripts/start.sh", "replica"]
+    ports: ["127.0.0.1:6380:6379"]
+    volumes: ["redis_replica_data:/data", "./infra/redis:/scripts:ro"]
+
+volumes:
+  mongo1_data:
+  mongo2_data:
+  mongo3_data:
+  pg_primary_data:
+  pg_replica_data:
+  redis_master_data:
+  redis_replica_data:
