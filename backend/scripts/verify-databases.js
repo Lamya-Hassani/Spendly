@@ -71,7 +71,7 @@ const mongoChecks = async () => {
       (await probe.findOne({ step: 'before' }, { readPreference: 'secondary' })) && 'read from a secondary'
     )
   );
-  await mustBeRefused('list all databases', /not authorized/i, () =>
+  await mustBeRefused('list all databases', /not authorized|insufficient permissions/i, () =>
     db.admin().command({ listDatabases: 1, authorizedDatabases: false })
   );
   await mustBeRefused('write in another database', /not authorized/i, () =>

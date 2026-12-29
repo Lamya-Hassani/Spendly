@@ -65,7 +65,7 @@ services:
     container_name: spendly-pg-primary
     restart: unless-stopped
     environment:
-      POSTGRES_USER: pg_admin
+      POSTGRES_USER: spendly_admin
       POSTGRES_PASSWORD: ${PG_ADMIN_PASSWORD}
       POSTGRES_DB: spendly_sql
       PG_REPL_PASSWORD: ${PG_REPL_PASSWORD}
@@ -76,7 +76,7 @@ services:
       - ./infra/postgres/init-primary.sh:/docker-entrypoint-initdb.d/init-primary.sh:ro
     healthcheck:
       # -h forces TCP: the temporary server used during init only listens on a socket
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "pg_admin", "-d", "spendly_sql"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "spendly_admin", "-d", "spendly_sql"]
       interval: 5s
       timeout: 3s
       retries: 20
